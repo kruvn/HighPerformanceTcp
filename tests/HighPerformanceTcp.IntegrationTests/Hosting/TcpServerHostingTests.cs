@@ -2,7 +2,7 @@
 using System.Net;
 using System.Net.Sockets;
 
-namespace HighPerformanceTcp.IntegrationTests;
+namespace HighPerformanceTcp.IntegrationTests.Hosting;
 
 public sealed class TcpServerHostingTests
 {

@@ -1,7 +1,7 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
-namespace HighPerformanceTcp.IntegrationTests;
+namespace HighPerformanceTcp.IntegrationTests.Registration;
 
 public sealed class TcpServerRegistrationTests
 {
