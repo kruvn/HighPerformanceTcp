@@ -1,4 +1,6 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace HighPerformanceTcp;
@@ -26,23 +28,33 @@ internal sealed class TcpServer : IDisposable
         var endpointRegistrations = registrations.ToArray();
 
         if (endpointRegistrations.Length == 0)
-            throw new InvalidOperationException("At least one TCP endpoint must be registered.");
+        {
+            throw new InvalidOperationException(
+                "At least one TCP endpoint must be registered.");
+        }
+
+        ILogger<TcpEndpoint> logger =
+            serviceProvider.GetService<ILogger<TcpEndpoint>>()
+            ?? NullLogger<TcpEndpoint>.Instance;
 
         _endpoints = endpointRegistrations
             .Select(registration =>
             {
                 var options = optionsMonitor.Get(registration.Name);
 
-                var handler = serviceProvider.GetRequiredKeyedService<ITcpConnectionHandler>(registration.Name);
+                var handler =
+                    serviceProvider.GetRequiredKeyedService<ITcpConnectionHandler>(
+                        registration.Name);
 
-                return new TcpEndpoint(registration.Name, options, handler);
+                return new TcpEndpoint(
+                    registration.Name,
+                    options,
+                    handler,
+                    logger);
             })
             .ToArray();
     }
 
-    /// <summary>
-    /// Starts all registered TCP endpoints.
-    /// </summary>
     public void Start(CancellationToken cancellationToken)
     {
         lock (_sync)
@@ -50,7 +62,10 @@ internal sealed class TcpServer : IDisposable
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
             if (_isStarted)
-                throw new InvalidOperationException("The TCP server is already started.");
+            {
+                throw new InvalidOperationException(
+                    "The TCP server is already started.");
+            }
 
             var startedCount = 0;
 
@@ -61,7 +76,6 @@ internal sealed class TcpServer : IDisposable
                     cancellationToken.ThrowIfCancellationRequested();
 
                     endpoint.Start(cancellationToken);
-
                     startedCount++;
                 }
 
@@ -70,15 +84,11 @@ internal sealed class TcpServer : IDisposable
             catch
             {
                 StopStartedEndpoints(startedCount);
-
                 throw;
             }
         }
     }
 
-    /// <summary>
-    /// Stops all registered TCP endpoints.
-    /// </summary>
     public void Stop()
     {
         lock (_sync)
@@ -87,7 +97,6 @@ internal sealed class TcpServer : IDisposable
                 return;
 
             StopStartedEndpoints(_endpoints.Count);
-
             _isStarted = false;
         }
     }
