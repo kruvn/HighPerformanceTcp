@@ -23,6 +23,9 @@ internal sealed class SocketPipeTransport : IDuplexPipe
     private readonly Pipe _inputPipe;
     private readonly Pipe _outputPipe;
 
+    private int _inputReaderCompleted;
+    private int _outputWriterCompleted;
+
     public SocketPipeTransport(Socket socket)
     {
         ArgumentNullException.ThrowIfNull(socket);
@@ -43,6 +46,28 @@ internal sealed class SocketPipeTransport : IDuplexPipe
     public PipeWriter Output => _outputPipe.Writer;
 
     /// <summary>
+    /// Completes the input reader owned by the protocol handler.
+    /// </summary>
+    internal ValueTask CompleteInputReaderAsync(Exception? exception = null)
+    {
+        if (Interlocked.Exchange(ref _inputReaderCompleted, 1) != 0)
+            return ValueTask.CompletedTask;
+
+        return _inputPipe.Reader.CompleteAsync(exception);
+    }
+
+    /// <summary>
+    /// Completes the output writer owned by the protocol handler.
+    /// </summary>
+    internal ValueTask CompleteOutputWriterAsync(Exception? exception = null)
+    {
+        if (Interlocked.Exchange(ref _outputWriterCompleted, 1) != 0)
+            return ValueTask.CompletedTask;
+
+        return _outputPipe.Writer.CompleteAsync(exception);
+    }
+
+    /// <summary>
     /// Reads incoming socket data and writes it to the input pipe.
     /// </summary>
     public async Task RunReceiveAsync(CancellationToken cancellationToken)
@@ -55,16 +80,18 @@ internal sealed class SocketPipeTransport : IDuplexPipe
             {
                 Memory<byte> memory = _inputPipe.Writer.GetMemory(InitialReadSize);
 
-                int bytesReceived = await _socket.ReceiveAsync(memory, SocketFlags.None, cancellationToken);
+                int bytesReceived = await _socket.ReceiveAsync(
+                    memory,
+                    SocketFlags.None,
+                    cancellationToken);
 
-                // A zero-byte read means that the remote peer has closed
-                // its sending side of the connection.
                 if (bytesReceived == 0)
                     break;
 
                 _inputPipe.Writer.Advance(bytesReceived);
 
-                FlushResult flushResult = await _inputPipe.Writer.FlushAsync(cancellationToken);
+                FlushResult flushResult = await _inputPipe.Writer.FlushAsync(
+                    cancellationToken);
 
                 if (flushResult.IsCanceled)
                     throw new OperationCanceledException(cancellationToken);
@@ -95,7 +122,8 @@ internal sealed class SocketPipeTransport : IDuplexPipe
         {
             while (true)
             {
-                ReadResult readResult = await _outputPipe.Reader.ReadAsync(cancellationToken);
+                ReadResult readResult = await _outputPipe.Reader.ReadAsync(
+                    cancellationToken);
 
                 ReadOnlySequence<byte> buffer = readResult.Buffer;
 
@@ -108,7 +136,9 @@ internal sealed class SocketPipeTransport : IDuplexPipe
                 try
                 {
                     foreach (ReadOnlyMemory<byte> segment in buffer)
+                    {
                         await SendAllAsync(segment, cancellationToken);
+                    }
                 }
                 catch
                 {
@@ -133,14 +163,22 @@ internal sealed class SocketPipeTransport : IDuplexPipe
         }
     }
 
-    private async ValueTask SendAllAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+    private async ValueTask SendAllAsync(
+        ReadOnlyMemory<byte> buffer,
+        CancellationToken cancellationToken)
     {
         while (!buffer.IsEmpty)
         {
-            int bytesSent = await _socket.SendAsync(buffer, SocketFlags.None, cancellationToken);
+            int bytesSent = await _socket.SendAsync(
+                buffer,
+                SocketFlags.None,
+                cancellationToken);
 
             if (bytesSent == 0)
-                throw new IOException("The socket connection was closed while sending data.");
+            {
+                throw new IOException(
+                    "The socket connection was closed while sending data.");
+            }
 
             buffer = buffer[bytesSent..];
         }
