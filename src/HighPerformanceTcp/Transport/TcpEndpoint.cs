@@ -4,7 +4,7 @@ using System.Net.Sockets;
 namespace HighPerformanceTcp;
 
 /// <summary>
-/// Manages the listening socket for a single TCP endpoint.
+/// Manages the listening socket and active connections for a TCP endpoint.
 /// </summary>
 internal sealed class TcpEndpoint : IDisposable
 {
@@ -13,6 +13,7 @@ internal sealed class TcpEndpoint : IDisposable
     private readonly IPAddress _listenAddress;
     private readonly int _port;
     private readonly int _listenBacklog;
+    private readonly ConnectionManager _connectionManager;
 
     private Socket? _listenerSocket;
 
@@ -25,7 +26,14 @@ internal sealed class TcpEndpoint : IDisposable
         _listenAddress = IPAddress.Parse(options.ListenAddress);
         _port = options.Port;
         _listenBacklog = options.ListenBacklog;
+
+        _connectionManager = new ConnectionManager(options.MaxConcurrentConnections);
     }
+
+    /// <summary>
+    /// Gets the connection manager for this endpoint.
+    /// </summary>
+    internal ConnectionManager Connections => _connectionManager;
 
     /// <summary>
     /// Starts listening for incoming TCP connections.
