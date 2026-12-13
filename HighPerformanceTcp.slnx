@@ -3,6 +3,7 @@
     <Project Path="src/HighPerformanceTcp/HighPerformanceTcp.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/HighPerformanceTcp.IntegrationTests/HighPerformanceTcp.IntegrationTests.csproj" Id="dc719d41-12a4-4c16-8ec0-49a97696b42c" />
     <Project Path="tests/HighPerformanceTcp.UnitTests/HighPerformanceTcp.UnitTests.csproj" />
   </Folder>
 </Solution>
