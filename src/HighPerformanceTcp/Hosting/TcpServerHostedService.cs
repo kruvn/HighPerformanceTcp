@@ -3,7 +3,7 @@
 namespace HighPerformanceTcp;
 
 /// <summary>
-/// Integrates the TCP server with the .NET application lifecycle.
+/// Integrates the TCP server lifecycle with the Generic Host.
 /// </summary>
 internal sealed class TcpServerHostedService : IHostedService
 {
@@ -16,7 +16,6 @@ internal sealed class TcpServerHostedService : IHostedService
         _tcpServer = tcpServer;
     }
 
-    /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
         _tcpServer.Start(cancellationToken);
@@ -24,11 +23,8 @@ internal sealed class TcpServerHostedService : IHostedService
         return Task.CompletedTask;
     }
 
-    /// <inheritdoc />
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        _tcpServer.Stop();
-
-        return Task.CompletedTask;
+        return _tcpServer.StopAsync(cancellationToken);
     }
 }

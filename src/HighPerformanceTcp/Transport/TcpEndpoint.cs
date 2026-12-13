@@ -8,6 +8,8 @@ namespace HighPerformanceTcp;
 internal sealed class TcpEndpoint : IDisposable
 {
     private readonly object _sync = new();
+    private readonly SemaphoreSlim _lifecycleSemaphore = new(1, 1);
+
     private readonly string _name;
     private readonly IPAddress _listenAddress;
     private readonly int _port;
@@ -16,12 +18,15 @@ internal sealed class TcpEndpoint : IDisposable
     private readonly ConnectionManager _connectionManager;
     private readonly ILogger<TcpEndpoint> _logger;
 
-    private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _connectionCompletions = new();
+    private readonly ConcurrentDictionary<Guid, TaskCompletionSource>
+        _connectionCompletions = new();
 
     private Socket? _listenerSocket;
     private CancellationTokenSource? _acceptCts;
     private CancellationTokenSource? _connectionsCts;
     private Task? _acceptTask;
+
+    private bool _isDisposed;
 
     public TcpEndpoint(
         string name,
@@ -71,41 +76,61 @@ internal sealed class TcpEndpoint : IDisposable
 
     public void Start(CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        _lifecycleSemaphore.Wait();
 
-        lock (_sync)
+        try
         {
-            if (_listenerSocket is not null)
+            cancellationToken.ThrowIfCancellationRequested();
+
+            lock (_sync)
             {
-                throw new InvalidOperationException(
-                    $"TCP endpoint '{_name}' is already started.");
+                ObjectDisposedException.ThrowIf(_isDisposed, this);
+
+                if (_listenerSocket is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"TCP endpoint '{_name}' is already started.");
+                }
+
+                var socket = new Socket(
+                    _listenAddress.AddressFamily,
+                    SocketType.Stream,
+                    ProtocolType.Tcp);
+
+                try
+                {
+                    socket.Bind(new IPEndPoint(_listenAddress, _port));
+                    socket.Listen(_listenBacklog);
+
+                    _acceptCts = new CancellationTokenSource();
+                    _connectionsCts = new CancellationTokenSource();
+
+                    _listenerSocket = socket;
+
+                    _acceptTask = AcceptConnectionsAsync(
+                        socket,
+                        _acceptCts.Token,
+                        _connectionsCts.Token);
+                }
+                catch
+                {
+                    socket.Dispose();
+
+                    _acceptCts?.Dispose();
+                    _acceptCts = null;
+
+                    _connectionsCts?.Dispose();
+                    _connectionsCts = null;
+
+                    _listenerSocket = null;
+
+                    throw;
+                }
             }
-
-            var socket = new Socket(
-                _listenAddress.AddressFamily,
-                SocketType.Stream,
-                ProtocolType.Tcp);
-
-            try
-            {
-                socket.Bind(new IPEndPoint(_listenAddress, _port));
-                socket.Listen(_listenBacklog);
-
-                _acceptCts = new CancellationTokenSource();
-                _connectionsCts = new CancellationTokenSource();
-
-                _listenerSocket = socket;
-
-                _acceptTask = AcceptConnectionsAsync(
-                    socket,
-                    _acceptCts.Token,
-                    _connectionsCts.Token);
-            }
-            catch
-            {
-                socket.Dispose();
-                throw;
-            }
+        }
+        finally
+        {
+            _lifecycleSemaphore.Release();
         }
     }
 
@@ -151,7 +176,9 @@ internal sealed class TcpEndpoint : IDisposable
                 "The accept loop for TCP endpoint {EndpointName} failed.",
                 _name);
 
-            Stop();
+            // Do not call Stop() here: StopAsync may currently be waiting
+            // for this accept task while holding the lifecycle semaphore.
+            Abort();
         }
     }
 
@@ -215,9 +242,6 @@ internal sealed class TcpEndpoint : IDisposable
                 return;
             }
 
-            // The completion entry is registered before processing starts.
-            // This prevents a synchronously completed handler from racing
-            // with task registration.
             _ = RunConnectionAsync(
                 connection,
                 completion,
@@ -265,9 +289,124 @@ internal sealed class TcpEndpoint : IDisposable
     }
 
     /// <summary>
+    /// Gracefully stops the endpoint.
+    /// Active connections are allowed to finish until the shutdown token is cancelled.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await _lifecycleSemaphore.WaitAsync();
+
+        try
+        {
+            Socket? listenerSocket;
+            CancellationTokenSource? acceptCts;
+            CancellationTokenSource? connectionsCts;
+            Task? acceptTask;
+
+            lock (_sync)
+            {
+                listenerSocket = _listenerSocket;
+                _listenerSocket = null;
+
+                acceptCts = _acceptCts;
+                _acceptCts = null;
+
+                connectionsCts = _connectionsCts;
+                _connectionsCts = null;
+
+                acceptTask = _acceptTask;
+            }
+
+            // First stop accepting new connections.
+            acceptCts?.Cancel();
+            listenerSocket?.Dispose();
+
+            try
+            {
+                if (acceptTask is not null)
+                    await acceptTask;
+            }
+            finally
+            {
+                acceptCts?.Dispose();
+            }
+
+            try
+            {
+                Task[] connectionTasks = GetConnectionTasksSnapshot();
+
+                if (connectionTasks.Length > 0)
+                {
+                    try
+                    {
+                        // Give active connections an opportunity to finish.
+                        await Task.WhenAll(connectionTasks).WaitAsync(
+                            cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (
+                        cancellationToken.IsCancellationRequested)
+                    {
+                        // Graceful shutdown deadline has expired.
+                        // Abort all connections that are still active.
+                        connectionsCts?.Cancel();
+
+                        foreach (TcpConnection connection
+                            in GetActiveConnectionsSnapshot())
+                        {
+                            connection.Dispose();
+                        }
+
+                        // Socket disposal and cancellation unblock the connection
+                        // operations. Wait until their cleanup has completed.
+                        Task[] remainingTasks = GetConnectionTasksSnapshot();
+
+                        if (remainingTasks.Length > 0)
+                            await Task.WhenAll(remainingTasks);
+                    }
+                }
+            }
+            finally
+            {
+                connectionsCts?.Dispose();
+            }
+
+            lock (_sync)
+            {
+                if (ReferenceEquals(_acceptTask, acceptTask))
+                    _acceptTask = null;
+            }
+
+            _logger.LogInformation(
+                "TCP endpoint {EndpointName} has stopped.",
+                _name);
+        }
+        finally
+        {
+            _lifecycleSemaphore.Release();
+        }
+    }
+
+    /// <summary>
     /// Immediately stops accepting connections and aborts active connections.
     /// </summary>
     public void Stop()
+    {
+        _lifecycleSemaphore.Wait();
+
+        try
+        {
+            Abort();
+        }
+        finally
+        {
+            _lifecycleSemaphore.Release();
+        }
+    }
+
+    /// <summary>
+    /// Immediately aborts the listener and all active connections.
+    /// </summary>
+    private void Abort()
     {
         Socket? listenerSocket;
         CancellationTokenSource? acceptCts;
@@ -277,10 +416,6 @@ internal sealed class TcpEndpoint : IDisposable
         lock (_sync)
         {
             listenerSocket = _listenerSocket;
-
-            if (listenerSocket is null)
-                return;
-
             _listenerSocket = null;
 
             acceptCts = _acceptCts;
@@ -293,16 +428,36 @@ internal sealed class TcpEndpoint : IDisposable
         }
 
         acceptCts?.Cancel();
-        listenerSocket.Dispose();
+        listenerSocket?.Dispose();
 
         connectionsCts?.Cancel();
 
         foreach (TcpConnection connection in activeConnections)
             connection.Dispose();
+
+        acceptCts?.Dispose();
+        connectionsCts?.Dispose();
     }
 
     public void Dispose()
     {
-        Stop();
+        _lifecycleSemaphore.Wait();
+
+        try
+        {
+            lock (_sync)
+            {
+                if (_isDisposed)
+                    return;
+
+                _isDisposed = true;
+            }
+
+            Abort();
+        }
+        finally
+        {
+            _lifecycleSemaphore.Release();
+        }
     }
 }

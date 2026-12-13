@@ -10,7 +10,7 @@ namespace HighPerformanceTcp;
 /// </summary>
 internal sealed class TcpServer : IDisposable
 {
-    private readonly object _sync = new();
+    private readonly SemaphoreSlim _lifecycleSemaphore = new(1, 1);
     private readonly IReadOnlyList<TcpEndpoint> _endpoints;
 
     private bool _isStarted;
@@ -57,7 +57,9 @@ internal sealed class TcpServer : IDisposable
 
     public void Start(CancellationToken cancellationToken)
     {
-        lock (_sync)
+        _lifecycleSemaphore.Wait();
+
+        try
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
@@ -87,17 +89,71 @@ internal sealed class TcpServer : IDisposable
                 throw;
             }
         }
+        finally
+        {
+            _lifecycleSemaphore.Release();
+        }
     }
 
+    /// <summary>
+    /// Gracefully stops all endpoints.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await _lifecycleSemaphore.WaitAsync();
+
+        try
+        {
+            if (_isDisposed || !_isStarted)
+                return;
+
+            try
+            {
+                // Start stopping every endpoint before waiting for any
+                // individual endpoint to finish its active connections.
+                Task[] stopTasks = _endpoints
+                    .Reverse()
+                    .Select(endpoint => endpoint.StopAsync(cancellationToken))
+                    .ToArray();
+
+                await Task.WhenAll(stopTasks);
+            }
+            catch
+            {
+                // If graceful shutdown fails unexpectedly, make a best
+                // effort to abort every endpoint.
+                StopStartedEndpoints(_endpoints.Count);
+                throw;
+            }
+            finally
+            {
+                _isStarted = false;
+            }
+        }
+        finally
+        {
+            _lifecycleSemaphore.Release();
+        }
+    }
+
+    /// <summary>
+    /// Immediately aborts all endpoints.
+    /// </summary>
     public void Stop()
     {
-        lock (_sync)
+        _lifecycleSemaphore.Wait();
+
+        try
         {
             if (_isDisposed || !_isStarted)
                 return;
 
             StopStartedEndpoints(_endpoints.Count);
             _isStarted = false;
+        }
+        finally
+        {
+            _lifecycleSemaphore.Release();
         }
     }
 
@@ -109,16 +165,23 @@ internal sealed class TcpServer : IDisposable
 
     public void Dispose()
     {
-        lock (_sync)
+        _lifecycleSemaphore.Wait();
+
+        try
         {
             if (_isDisposed)
                 return;
+
+            _isDisposed = true;
 
             for (var i = _endpoints.Count - 1; i >= 0; i--)
                 _endpoints[i].Dispose();
 
             _isStarted = false;
-            _isDisposed = true;
+        }
+        finally
+        {
+            _lifecycleSemaphore.Release();
         }
     }
 }
