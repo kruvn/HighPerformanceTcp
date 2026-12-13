@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace HighPerformanceTcp;
 
@@ -8,11 +9,15 @@ namespace HighPerformanceTcp;
 public static class TcpServerServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds TCP server configuration to the service collection.
+    /// Adds TCP server configuration and hosting services.
     /// </summary>
     public static TcpServerBuilder AddTcpServer(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
+
+        services.TryAddSingleton<TcpServer>();
+
+        services.AddHostedService<TcpServerHostedService>();
 
         return new TcpServerBuilder(services);
     }
