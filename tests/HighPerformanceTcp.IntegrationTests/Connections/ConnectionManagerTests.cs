@@ -1,7 +1,7 @@
 ﻿using System.Net;
 using System.Net.Sockets;
 
-namespace HighPerformanceTcp.IntegrationTests;
+namespace HighPerformanceTcp.IntegrationTests.Connections;
 
 public sealed class ConnectionManagerTests
 {

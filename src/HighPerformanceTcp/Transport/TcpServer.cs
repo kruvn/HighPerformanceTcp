@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Options;
+﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace HighPerformanceTcp;
 
@@ -13,10 +14,14 @@ internal sealed class TcpServer : IDisposable
     private bool _isStarted;
     private bool _isDisposed;
 
-    public TcpServer(IEnumerable<TcpEndpointRegistration> registrations, IOptionsMonitor<TcpEndpointOptions> optionsMonitor)
+    public TcpServer(
+        IEnumerable<TcpEndpointRegistration> registrations,
+        IOptionsMonitor<TcpEndpointOptions> optionsMonitor,
+        IServiceProvider serviceProvider)
     {
         ArgumentNullException.ThrowIfNull(registrations);
         ArgumentNullException.ThrowIfNull(optionsMonitor);
+        ArgumentNullException.ThrowIfNull(serviceProvider);
 
         var endpointRegistrations = registrations.ToArray();
 
@@ -28,7 +33,9 @@ internal sealed class TcpServer : IDisposable
             {
                 var options = optionsMonitor.Get(registration.Name);
 
-                return new TcpEndpoint(registration.Name, options);
+                var handler = serviceProvider.GetRequiredKeyedService<ITcpConnectionHandler>(registration.Name);
+
+                return new TcpEndpoint(registration.Name, options, handler);
             })
             .ToArray();
     }
